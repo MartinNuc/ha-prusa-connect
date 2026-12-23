@@ -18,7 +18,14 @@ REDACT_PRINTER_KEYS = (
     "owner",
 )
 
-REDACT_CAMERA_KEYS = ("token", "url", "snapshot_url", "last_photo")
+REDACT_CAMERA_KEYS = (
+    "token",
+    "url",
+    "snapshot_url",
+    "last_photo",
+    "snapshots",
+    "webcamUrl",
+)
 
 
 def _redact_printer(printer: dict) -> dict:

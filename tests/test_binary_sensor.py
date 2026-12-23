@@ -85,3 +85,17 @@ def test_diagnostics_redacts_credentials():
 
     assert "SECRET" not in str(redacted)
     assert redacted["name"] == "CORE One"
+
+
+def test_diagnostics_redacts_cameras():
+    """Camera tokens and URLs grant access to the camera's pictures."""
+    camera = {
+        "name": "Buddy3D Camera",
+        "token": "SECRET",
+        "snapshots": {"lastSnapshotUrl": "https://SECRET"},
+        "webcamUrl": "https://SECRET",
+    }
+    redacted = _redact_printer({"cameras": [camera]})
+
+    assert "SECRET" not in str(redacted)
+    assert redacted["cameras"][0]["name"] == "Buddy3D Camera"

@@ -23,19 +23,22 @@ from custom_components.prusa_connect import camera as camera_platform
 from custom_components.prusa_connect.camera import PrusaConnectCamera
 from custom_components.prusa_connect.signaling import SignalingError
 
+CAMERA_UUID = "00000000-0000-4000-8000-00000000ca01"
+SNAPSHOT_URL = f"https://camera-service-snapshots.prusa3d.com/v1/snapshot/{CAMERA_UUID}"
 CAMERA = {
-    "id": 588016,
+    "id": CAMERA_UUID,
+    "snapshots": {"lastSnapshotUrl": SNAPSHOT_URL},
     "name": "Buddy3D Camera",
     "token": "CAMERATOKEN000000000",
     "features": ["GetSnapshot", "VideoStream", "WebRtc"],
 }
 CAMERA_NO_WEBRTC = {
-    "id": 588017,
+    "id": "00000000-0000-4000-8000-00000000ca02",
     "name": "Old Camera",
     "token": "CAMERATOKEN000000001",
     "features": ["GetSnapshot"],
 }
-PRINTER_UUID = "fbb7c3aa-09c7-4963-9bd3-836038dbc222"
+PRINTER_UUID = "00000000-0000-4000-8000-0000000000a1"
 
 
 class _Api:
@@ -47,8 +50,8 @@ class _Api:
         self._snapshot = snapshot
         self.environment_calls = 0
 
-    async def get_camera_snapshot(self, camera_id):  # noqa: ANN001, ANN201
-        self.last_snapshot_id = camera_id
+    async def get_camera_snapshot(self, snapshot_url):  # noqa: ANN001, ANN201
+        self.last_snapshot_url = snapshot_url
         return self._snapshot
 
     async def get_environment(self):  # noqa: ANN201
@@ -107,6 +110,34 @@ def _fresh_sessions(monkeypatch: pytest.MonkeyPatch):
     return _Session
 
 
+ENTRY_ID = "entry-1"
+
+
+class _Registry:
+    """The parts of HA's entity registry the migration touches."""
+
+    def __init__(self, *entries: SimpleNamespace) -> None:
+        self.entries = {e.entity_id: e for e in entries}
+        self.updates = 0
+
+    def async_get_entity_id(self, domain, platform, unique_id):  # noqa: ANN001, ANN201
+        for entry in self.entries.values():
+            if (entry.domain, entry.platform, entry.unique_id) == (
+                domain,
+                platform,
+                unique_id,
+            ):
+                return entry.entity_id
+        return None
+
+    def async_update_entity(self, entity_id, *, new_unique_id):  # noqa: ANN001, ANN201
+        entry = self.entries[entity_id]
+        if self.async_get_entity_id(entry.domain, entry.platform, new_unique_id):
+            raise ValueError("already in use")
+        entry.unique_id = new_unique_id
+        self.updates += 1
+
+
 class _Coordinator:
     """A printer coordinator holding one online printer."""
 
@@ -163,7 +194,7 @@ class TestCapabilities:
         assert entity.is_streaming is False
 
     def test_unique_id_is_stable(self) -> None:
-        assert make_camera().unique_id == f"{PRINTER_UUID}_camera_588016"
+        assert make_camera().unique_id == f"{PRINTER_UUID}_camera_{CAMERA_UUID}"
 
 
 class TestAvailability:
@@ -236,7 +267,14 @@ class TestSnapshots:
         api = _Api(b"image-bytes")
         entity = make_camera(api=api)
         assert await entity.async_camera_image() == b"image-bytes"
-        assert api.last_snapshot_id == 588016
+        assert api.last_snapshot_url == SNAPSHOT_URL
+
+    @pytest.mark.asyncio
+    async def test_camera_without_snapshots_still_loads(self) -> None:
+        api = _Api(None)
+        entity = make_camera({**CAMERA, "snapshots": None}, api=api)
+        assert await entity.async_camera_image() is None
+        assert api.last_snapshot_url is None
 
 
 class TestWebRTCOffer:
@@ -541,6 +579,7 @@ class TestStreamingDependency:
         def __init__(self) -> None:
             super().__init__()
             self.imports: list[str] = []
+            self.entity_registry = _Registry()
 
         async def async_add_import_executor_job(self, target, *args):  # noqa: ANN001, ANN201
             self.imports.append(args[0])
@@ -554,6 +593,7 @@ class TestStreamingDependency:
         api = _Api()
         api.get_printer_cameras = get_printer_cameras
         return SimpleNamespace(
+            entry_id=ENTRY_ID,
             runtime_data=SimpleNamespace(
                 printer_coordinator=_Coordinator(), api=api
             )
@@ -624,7 +664,7 @@ class TestStreamingDependency:
 
         assert requirements == []
         assert hass.imports == []
-        assert entity.unique_id == f"{PRINTER_UUID}_camera_588017"
+        assert entity.unique_id == f"{PRINTER_UUID}_camera_{CAMERA_NO_WEBRTC['id']}"
 
     @pytest.mark.asyncio
     async def test_loaded_once_per_process(self, requirements) -> None:
@@ -641,3 +681,121 @@ class TestStreamingDependency:
             _Coordinator(), _Api(), PRINTER_UUID, CAMERA, streaming_available=False
         )
         assert not getattr(entity, "_attr_supported_features", 0)
+
+
+def _registered(entity_id: str, old_id: str, name: str | None, **overrides):
+    """A registry entry as 0.2.x left it."""
+    return SimpleNamespace(
+        **{
+            "entity_id": entity_id,
+            "domain": "camera",
+            "platform": "prusa_connect",
+            "config_entry_id": ENTRY_ID,
+            "unique_id": f"{PRINTER_UUID}_camera_{old_id}",
+            "original_name": name,
+            **overrides,
+        }
+    )
+
+
+class TestUniqueIdMigration:
+    """Camera ids changed from numbers to UUIDs; entities must survive that."""
+
+    NEW_UNIQUE_ID = f"{PRINTER_UUID}_camera_{CAMERA_UUID}"
+
+    @staticmethod
+    async def _setup(registry: _Registry, *cameras: dict) -> None:
+        hass = TestStreamingDependency._SetupHass()
+        hass.entity_registry = registry
+        entry = TestStreamingDependency._entry(list(cameras))
+        await TestStreamingDependency._setup(hass, entry)
+
+    @pytest.mark.asyncio
+    async def test_a_single_match_keeps_its_entity_id(self) -> None:
+        old = _registered("camera.buddy", "100001", "Buddy3D Camera")
+        registry = _Registry(old)
+        await self._setup(registry, CAMERA)
+        assert registry.entries["camera.buddy"].unique_id == self.NEW_UNIQUE_ID
+
+    @pytest.mark.asyncio
+    async def test_running_again_changes_nothing(self) -> None:
+        registry = _Registry(_registered("camera.buddy", "100001", "Buddy3D Camera"))
+        await self._setup(registry, CAMERA)
+        await self._setup(registry, CAMERA)
+        assert registry.updates == 1
+
+    @pytest.mark.asyncio
+    async def test_an_id_already_registered_is_not_taken_over(self) -> None:
+        old = _registered("camera.buddy", "100001", "Buddy3D Camera")
+        new = _registered("camera.buddy_2", CAMERA_UUID, "Buddy3D Camera")
+        registry = _Registry(old, new)
+        await self._setup(registry, CAMERA)
+        assert registry.updates == 0
+
+    @pytest.mark.asyncio
+    async def test_two_old_entities_with_the_name_are_left_alone(self, caplog) -> None:
+        registry = _Registry(
+            _registered("camera.one", "100001", "Buddy3D Camera"),
+            _registered("camera.two", "100002", "Buddy3D Camera"),
+        )
+        await self._setup(registry, CAMERA)
+        assert registry.updates == 0
+        assert "camera.one" in caplog.text and "camera.two" in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_two_cameras_with_the_name_are_left_alone(self) -> None:
+        registry = _Registry(_registered("camera.buddy", "100001", "Buddy3D Camera"))
+        await self._setup(registry, CAMERA, {**CAMERA, "id": "another"})
+        assert registry.updates == 0
+
+    @pytest.mark.asyncio
+    async def test_an_unnamed_camera_does_not_match_the_fallback_name(self) -> None:
+        """Entities of unnamed cameras are called "Camera", which identifies none."""
+        registry = _Registry(_registered("camera.core_one_camera", "100002", "Camera"))
+        await self._setup(registry, {**CAMERA, "name": None})
+        assert registry.updates == 0
+
+    @pytest.mark.asyncio
+    async def test_unmatched_entities_are_kept_and_reported(self, caplog) -> None:
+        registry = _Registry(
+            _registered("camera.buddy", "100001", "Buddy3D Camera"),
+            _registered("camera.core_one_camera", "100002", "Camera"),
+        )
+        with caplog.at_level(logging.INFO):
+            await self._setup(registry, CAMERA)
+        orphan = registry.entries["camera.core_one_camera"]
+        assert orphan.unique_id == f"{PRINTER_UUID}_camera_100002"
+        assert "camera.core_one_camera" in caplog.text
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "overrides",
+        [
+            {"domain": "sensor"},
+            {"config_entry_id": "another-entry"},
+            {"unique_id": "another-printer_camera_100001"},
+        ],
+        ids=["domain", "config-entry", "printer"],
+    )
+    async def test_only_this_printers_cameras_are_considered(self, overrides) -> None:
+        registry = _Registry(
+            _registered("camera.buddy", "100001", "Buddy3D Camera", **overrides)
+        )
+        await self._setup(registry, CAMERA)
+        assert registry.updates == 0
+
+    @pytest.mark.asyncio
+    async def test_a_failed_migration_does_not_register_a_new_entity(
+        self, monkeypatch
+    ) -> None:
+        """That would take the new id, and the old entity could never have it."""
+        registry = _Registry(_registered("camera.buddy", "100001", "Buddy3D Camera"))
+
+        def refuse(*_args, **_kwargs):
+            raise ValueError("already in use")
+
+        monkeypatch.setattr(registry, "async_update_entity", refuse)
+        hass = TestStreamingDependency._SetupHass()
+        hass.entity_registry = registry
+        entry = TestStreamingDependency._entry([CAMERA])
+        assert await TestStreamingDependency._setup(hass, entry) == []

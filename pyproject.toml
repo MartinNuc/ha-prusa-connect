@@ -4,13 +4,15 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ha-prusa-connect"
-version = "0.2.1"
+version = "0.2.2"
 requires-python = ">=3.12"
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
+    "pytest-asyncio>=0.23",
     "pytest-cov>=4.0",
+    "voluptuous>=0.13",
     "aiohttp>=3.9",
 ]
 

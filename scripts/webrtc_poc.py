@@ -73,7 +73,7 @@ logging.basicConfig(
 logging.getLogger("aiortc").setLevel(logging.ERROR)
 _LOG = logging.getLogger("poc")
 
-CAMERAS_URL = "https://connect.prusa3d.com/app/cameras"
+PRINTERS_URL = f"{_const.API_BASE_URL}{_const.API_PREFIX}/printers"
 OBSERVE_SECONDS = 20
 
 
@@ -97,11 +97,29 @@ async def fetch_environment(session: aiohttp.ClientSession) -> dict[str, str]:
 async def fetch_camera(session: aiohttp.ClientSession, token: str) -> dict:
     """Pick a registered camera that advertises WebRTC."""
     headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-    async with session.get(CAMERAS_URL, headers=headers) as resp:
+    async with session.get(PRINTERS_URL, headers=headers) as resp:
         resp.raise_for_status()
-        cameras = (await resp.json()).get("cameras", [])
+        printers = (await resp.json()).get("printers", [])
 
-    usable = [c for c in cameras if c.get("registered") and c.get("token")]
+    cameras = []
+    for printer in printers:
+        async with session.post(
+            ENVIRONMENT_DEFAULTS["GRAPHQL_API_URL"],
+            headers=headers,
+            json={
+                "query": _const.CAMERAS_QUERY,
+                "variables": {"printerUuid": printer["uuid"]},
+            },
+        ) as resp:
+            resp.raise_for_status()
+            payload = await resp.json()
+        try:
+            edges = payload["data"]["camera"]["camerasConnection"]["edges"]
+        except (KeyError, TypeError):
+            sys.exit(f"Could not list cameras: {payload.get('errors') or payload}")
+        cameras.extend(edge["node"] for edge in edges)
+
+    usable = [c for c in cameras if c.get("registeredAt") and c.get("token")]
     if not usable:
         sys.exit("No registered camera with a token on this account.")
 
@@ -111,11 +129,11 @@ async def fetch_camera(session: aiohttp.ClientSession, token: str) -> dict:
 
     camera = usable[0]
     _LOG.info(
-        "Camera %s (%s) model=%s fw=%s",
+        "Camera %s (%s) type=%s fw=%s",
         camera.get("id"),
         camera.get("name"),
-        camera["config"].get("model"),
-        camera["config"].get("firmware"),
+        camera.get("type"),
+        camera.get("firmwareVersion"),
     )
     if "WebRtc" not in camera.get("features", []):
         _LOG.warning("Camera does not advertise the WebRtc feature")

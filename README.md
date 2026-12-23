@@ -85,8 +85,8 @@ Uses the official Prusa Connect Mobile API with OAuth 2.0 PKCE authentication â€
 Live camera video needs [aiortc](https://github.com/aiortc/aiortc), which is
 installed on first setup rather than listed as a hard requirement. If it can't
 be installed alongside your Home Assistant version, cameras show snapshots only
-and installation is retried on the next restart. As of Home Assistant 2026.10
-this is the case until aiortc supports PyAV 19 (aiortc/aiortc#1447).
+and installation is retried on the next restart. Home Assistant versions that
+pin PyAV 19 need aiortc 1.18 or newer.
 
 ## License
 
