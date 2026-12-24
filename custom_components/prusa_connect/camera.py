@@ -15,10 +15,11 @@ from homeassistant.components.camera import (
 )
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
 from homeassistant.requirements import RequirementsNotFound, async_process_requirements
 
-from .api import PrusaConnectAPI
+from .api import PrusaConnectAPI, camera_snapshot_url
 from .const import DOMAIN
 from .coordinator import PrusaConnectPrinterCoordinator
 from .entity import PrusaConnectEntity
@@ -102,10 +103,10 @@ class PrusaConnectCamera(PrusaConnectEntity, Camera):
         PrusaConnectEntity.__init__(self, coordinator, printer_uuid)
         Camera.__init__(self)
         self._api = api
-        self._camera_id = camera["id"]
+        self._snapshot_url = camera_snapshot_url(camera)
         self._camera_token = camera.get("token")
         self._attr_name = camera.get("name") or "Camera"
-        self._attr_unique_id = f"{printer_uuid}_camera_{self._camera_id}"
+        self._attr_unique_id = f"{printer_uuid}_camera_{camera['id']}"
         self._attr_frame_interval = FRAME_INTERVAL
 
         self._supports_webrtc = (
@@ -133,7 +134,7 @@ class PrusaConnectCamera(PrusaConnectEntity, Camera):
         self, width: int | None = None, height: int | None = None
     ) -> bytes | None:
         """Return the most recent snapshot as bytes."""
-        image = await self._api.get_camera_snapshot(self._camera_id)
+        image = await self._api.get_camera_snapshot(self._snapshot_url)
         self._async_note_snapshot(image is not None)
         return image
 
@@ -292,6 +293,68 @@ class PrusaConnectCamera(PrusaConnectEntity, Camera):
         await super().async_will_remove_from_hass()
 
 
+@callback
+def _async_migrate_unique_ids(
+    hass: HomeAssistant,
+    entry: PrusaConnectConfigEntry,
+    printer_uuid: str,
+    cameras: list[dict],
+) -> None:
+    """Move entities from the numeric camera ids to the UUIDs that replaced them.
+
+    Nothing in the API links the two, so a camera is recognised by the name it
+    was registered under, and only when exactly one entity and one camera have
+    that name. Everything else is left as it is.
+    """
+    registry = er.async_get(hass)
+    prefix = f"{printer_uuid}_camera_"
+
+    old_by_name: dict[str | None, list[str]] = {}
+    for entity in er.async_entries_for_config_entry(registry, entry.entry_id):
+        if (
+            entity.domain == "camera"
+            and entity.unique_id.startswith(prefix)
+            and entity.unique_id.removeprefix(prefix).isdecimal()
+        ):
+            old_by_name.setdefault(entity.original_name, []).append(entity.entity_id)
+
+    if not old_by_name:
+        return
+
+    # Unnamed cameras are skipped: their entities are all called "Camera".
+    new_by_name: dict[str, list[str]] = {}
+    for camera in cameras:
+        if name := camera.get("name"):
+            new_by_name.setdefault(name, []).append(f"{prefix}{camera['id']}")
+
+    for name, entity_ids in old_by_name.items():
+        unique_ids = new_by_name.get(name, [])
+        if not unique_ids:
+            _LOGGER.info(
+                "No registered camera matches %s; leaving it in place",
+                ", ".join(entity_ids),
+            )
+            continue
+        if len(entity_ids) > 1 or len(unique_ids) > 1:
+            _LOGGER.warning(
+                "Cannot tell which camera belongs to %s, as several are named "
+                "%r; leaving them in place",
+                ", ".join(entity_ids),
+                name,
+            )
+            continue
+        if registry.async_get_entity_id("camera", DOMAIN, unique_ids[0]):
+            _LOGGER.info(
+                "%s was replaced by an entity already registered for %r; "
+                "leaving it in place",
+                entity_ids[0],
+                name,
+            )
+            continue
+        registry.async_update_entity(entity_ids[0], new_unique_id=unique_ids[0])
+        _LOGGER.info("Migrated %s to its camera's new id", entity_ids[0])
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     entry: PrusaConnectConfigEntry,
@@ -306,6 +369,9 @@ async def async_setup_entry(
     for printer_uuid in printer_coordinator.data:
         try:
             cameras = await data.api.get_printer_cameras(printer_uuid)
+            # Inside the try: adding a camera whose migration failed would
+            # register its new id and strand the old entity for good.
+            _async_migrate_unique_ids(hass, entry, printer_uuid, cameras)
         except Exception as err:  # noqa: BLE001 - one bad printer must not
             # prevent the remaining platforms from loading.
             _LOGGER.warning(

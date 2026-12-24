@@ -10,7 +10,7 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
-from .api import PrusaConnectAPI
+from .api import PrusaConnectAPI, camera_snapshot_url
 from .const import (
     CONF_ACCESS_TOKEN,
     CONF_REFRESH_TOKEN,
@@ -110,7 +110,7 @@ async def _async_setup_timelapse(
     job_coordinator: PrusaConnectJobCoordinator,
 ) -> TimelapseRecorder | None:
     """Start recording timelapses for every printer that has a camera."""
-    cameras: dict[str, int] = {}
+    cameras: dict[str, str] = {}
     for printer_uuid in printer_coordinator.data:
         try:
             found = await api.get_printer_cameras(printer_uuid)
@@ -121,8 +121,8 @@ async def _async_setup_timelapse(
             )
             continue
         for camera in found:
-            if camera.get("id") is not None:
-                cameras[printer_uuid] = camera["id"]
+            if snapshot_url := camera_snapshot_url(camera):
+                cameras[printer_uuid] = snapshot_url
                 break
 
     if not cameras:

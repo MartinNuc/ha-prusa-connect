@@ -169,6 +169,13 @@ def _install_homeassistant_stubs() -> None:
     device_registry.DeviceInfo = dict
     device_registry.async_get = lambda hass: None
 
+    # Tests hang a registry on ``hass.entity_registry``.
+    entity_registry = _module("homeassistant.helpers.entity_registry")
+    entity_registry.async_get = lambda hass: hass.entity_registry
+    entity_registry.async_entries_for_config_entry = lambda registry, entry_id: [
+        e for e in registry.entries.values() if e.config_entry_id == entry_id
+    ]
+
     entity_platform = _module("homeassistant.helpers.entity_platform")
     entity_platform.AddConfigEntryEntitiesCallback = object
 
@@ -203,6 +210,7 @@ def _install_homeassistant_stubs() -> None:
 
     helpers.update_coordinator = update_coordinator
     helpers.device_registry = device_registry
+    helpers.entity_registry = entity_registry
     helpers.entity_platform = entity_platform
     helpers.typing = typing_mod
     helpers.aiohttp_client = aiohttp_client

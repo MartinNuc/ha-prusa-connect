@@ -31,7 +31,30 @@ ENVIRONMENT_DEFAULTS: Final = {
     "CAMERA_WEBRTC_CONFIG_URL": (
         "https://camera-service-api.prusa3d.com/v1/camera-webrtc-config"
     ),
+    "GRAPHQL_API_URL": "https://connect-api.prusa3d.com/graphql",
 }
+
+# The only domain the access token may be sent to. Several URLs come from
+# responses rather than from this file.
+TRUSTED_DOMAIN: Final = "prusa3d.com"
+
+CAMERAS_QUERY: Final = """
+query CamerasByPrinter($printerUuid: UUID!, $after: String) {
+  camera {
+    camerasConnection(printerUuid: $printerUuid, first: 20, after: $after) {
+      __typename
+      ... on CameraConnection {
+        edges { node {
+          id name token type features capabilities firmwareVersion registeredAt
+          snapshots { lastSnapshotUrl }
+        } }
+        pageInfo { hasNextPage endCursor }
+      }
+      ... on CameraServiceError { errorCode message }
+    }
+  }
+}
+"""
 
 # Config entry keys
 CONF_ACCESS_TOKEN: Final = "access_token"

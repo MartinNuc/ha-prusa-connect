@@ -85,7 +85,7 @@ class TimelapseSession:
     """One print being recorded."""
 
     printer_uuid: str
-    camera_id: int
+    snapshot_url: str
     printer_name: str
     started: datetime
     frame_dir: Path
@@ -117,12 +117,12 @@ class TimelapseRecorder:
         hass: HomeAssistant,
         api: PrusaConnectAPI,
         coordinator: PrusaConnectPrinterCoordinator,
-        cameras: dict[str, int],
+        cameras: dict[str, str],
         job_coordinator: PrusaConnectJobCoordinator | None = None,
     ) -> None:
         """Initialize the recorder.
 
-        ``cameras`` maps printer uuid to the camera id to photograph it with.
+        ``cameras`` maps printer uuid to the snapshot URL to photograph it from.
         ``job_coordinator`` supplies the name of the file being printed; the
         printer payload does not carry it.
         """
@@ -191,7 +191,7 @@ class TimelapseRecorder:
             )
             session = TimelapseSession(
                 printer_uuid=frame_dir.parent.name,
-                camera_id=0,
+                snapshot_url="",
                 printer_name="",
                 started=_started_from_name(frame_dir.name),
                 frame_dir=frame_dir,
@@ -247,8 +247,8 @@ class TimelapseRecorder:
     @callback
     def _async_begin(self, printer_uuid: str, printer: dict) -> None:
         """Open a session for a printer that has started printing."""
-        camera_id = self._cameras.get(printer_uuid)
-        if camera_id is None:
+        snapshot_url = self._cameras.get(printer_uuid)
+        if snapshot_url is None:
             return
 
         started = dt_util.now()
@@ -260,7 +260,7 @@ class TimelapseRecorder:
 
         session = TimelapseSession(
             printer_uuid=printer_uuid,
-            camera_id=camera_id,
+            snapshot_url=snapshot_url,
             printer_name=printer.get("name") or "",
             started=started,
             frame_dir=frame_dir,
@@ -363,7 +363,7 @@ class TimelapseRecorder:
             return
 
         try:
-            image = await self._api.get_camera_snapshot(session.camera_id)
+            image = await self._api.get_camera_snapshot(session.snapshot_url)
         except Exception as err:  # noqa: BLE001 - one bad frame must not end the print's recording
             self._async_frame_missed(session, str(err))
             return

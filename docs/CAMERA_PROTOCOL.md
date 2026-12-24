@@ -10,13 +10,27 @@ documented or supported by Prusa**; it can break on any frontend deploy.
 
 | Transport | Endpoint | Latency | Notes |
 | --- | --- | --- | --- |
-| Snapshot (implemented) | `GET /app/cameras/{camera_id}/snapshots/last?printer_uuid=…` | 30 s printing / 120 s idle | What `camera.py` uses today. Also `GET /thumbnail/camera/{camera_id}`. |
+| Snapshot (implemented) | `GET` the camera's `lastSnapshotUrl`, with the bearer token | 30 s printing / 120 s idle | 404 when there is no image. See "Listing cameras". |
 | WebRTC (not implemented) | see below | real time | What the web UI uses for live view. |
 
 The camera itself also has a **Streaming** setting (`Disable` / `RTSP` / `WebRTC`).
 `RTSP` exposes `rtsp://<camera-lan-ip>/live`, but it is LAN-only *and* mutually
 exclusive with WebRTC — selecting it disables remote viewing. Not usable for a
 cloud integration.
+
+## Listing cameras
+
+By 2026-12-23 Prusa had removed the REST camera endpoints (`/app/cameras`,
+`/app/printers/{uuid}/cameras`, `/app/cameras/{id}/snapshots/last`). Cameras now
+come from `POST $GRAPHQL_API_URL`, authenticated with the same bearer token; the
+query is `CAMERAS_QUERY` in `const.py`.
+
+- `id` is a UUID, where it used to be a number. Nothing in the web app's query
+  exposes the old number.
+- Failures can arrive with HTTP 200, as an `errors` array or a
+  `CameraServiceError` in place of the connection.
+- A camera with `registeredAt: null` was added but never registered.
+- The list is paginated with `pageInfo { hasNextPage endCursor }`.
 
 ## Runtime configuration
 
@@ -25,6 +39,7 @@ Fetched unauthenticated from `https://connect.prusa3d.com/environment.js`:
 ```js
 window.CAMERA_SIGNALING_SERVER  = 'camera-signaling.prusa3d.com'
 window.CAMERA_WEBRTC_CONFIG_URL = 'https://camera-service-api.prusa3d.com/v1/camera-webrtc-config'
+window.GRAPHQL_API_URL          = 'https://connect-api.prusa3d.com/graphql'
 window.MQTT_BROKER_URL          = 'wss://mqtt.prusa3d.com:8084/mqtt'
 window.AI_DETECTOR_API_URL      = 'https://clip-detector.dev.connect.prusa3d.com'
 ```
@@ -93,8 +108,8 @@ browser's (272 bytes) apart from the TURN credential itself.
 
 Both are already available to this integration — nothing new to obtain:
 
-- **`camera_token`** — the `token` field of the camera object returned by
-  `GET /app/printers/{uuid}/cameras` (already called by `camera.py`). Used both
+- **`camera_token`** — the `token` field of the camera object in the
+  camera list. Used both
   as the Socket.IO handshake auth and as field 1 of every message.
 - **`client_jwt_token`** — the account OAuth **access token**. Decoding one
   shows `app: connect`, `type: access`, and a `connect_id` claim matching the

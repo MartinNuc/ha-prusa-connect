@@ -23,8 +23,8 @@ from custom_components.prusa_connect.timelapse import (
     safe_name,
 )
 
-PRINTER = "fbb7c3aa-09c7-4963-9bd3-836038dbc222"
-CAMERA_ID = 588016
+PRINTER = "00000000-0000-4000-8000-0000000000a1"
+SNAPSHOT_URL = "https://camera-service-snapshots.prusa3d.com/v1/snapshot/camera-1"
 
 
 class _Api:
@@ -33,10 +33,12 @@ class _Api:
     def __init__(self, images: list[bytes | None] | None = None) -> None:
         self.images = images if images is not None else [b"a", b"b", b"c"]
         self.calls = 0
+        self.urls: list[str] = []
         self.error: Exception | None = None
 
-    async def get_camera_snapshot(self, camera_id):  # noqa: ANN001, ANN201
+    async def get_camera_snapshot(self, snapshot_url):  # noqa: ANN001, ANN201
         self.calls += 1
+        self.urls.append(snapshot_url)
         if self.error is not None:
             raise self.error
         index = min(self.calls - 1, len(self.images) - 1)
@@ -136,7 +138,7 @@ def setup(tmp_path, monkeypatch):
             hass,
             api or _Api(),
             coordinator,
-            {PRINTER: CAMERA_ID} if cameras is None else cameras,
+            {PRINTER: SNAPSHOT_URL} if cameras is None else cameras,
             jobs,
         )
         recorder.async_start()
@@ -258,6 +260,7 @@ class TestCapture:
         session = recorder._sessions[PRINTER]
         names = sorted(p.name for p in session.frame_dir.iterdir())
         assert names == ["frame_000001.jpg", "frame_000002.jpg", "frame_000003.jpg"]
+        assert set(recorder._api.urls) == {SNAPSHOT_URL}
 
     @pytest.mark.asyncio
     async def test_identical_snapshots_are_not_stored_twice(self, setup) -> None:
